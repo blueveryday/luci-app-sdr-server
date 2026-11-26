@@ -2,8 +2,12 @@ name: Build and Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -103,9 +107,27 @@ jobs:
   release:
     name: Publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 推送 tag 时用该 tag；推送 main 时用 luci-app-sdr-server 的 v<PKG_VERSION>-<PKG_RELEASE>（如 v1.0-1），
+      # 修改 PKG_VERSION / PKG_RELEASE 即生成新的 release
+      - name: Determine tag
+        id: tag
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            V=$(sed -n 's/^PKG_VERSION:=//p' luci-app-sdr-server/Makefile)
+            R=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-sdr-server/Makefile)
+            TAG="v${V}-${R}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG"
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -115,8 +137,10 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: luci-app-sdr-server ${{ github.ref_name }}
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: luci-app-sdr-server ${{ steps.tag.outputs.tag }}
+          make_latest: true
           files: dist/*
           body: |
             OpenWrt x86_64 packages for sdr-server + luci-app-sdr-server.

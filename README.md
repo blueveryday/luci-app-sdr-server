@@ -41,4 +41,4 @@ Or copy all five directories into `package/new/` and run the same `make` command
 ## GitHub Actions
 
 `.github/workflows/build.yml` builds x86_64 packages with the latest OpenWrt 25.12.x SDK (`.apk`) and 24.10.x SDK (`.ipk`).
-Pushing a tag `v*` publishes them to a GitHub Release; it can also be started manually from the Actions tab.
+Every push to `main` builds and publishes a GitHub Release tagged `v<PKG_VERSION>-<PKG_RELEASE>` of `luci-app-sdr-server` (currently `v1.0-1`); bump `PKG_RELEASE` to get a new release. Pushing a `v*` tag or running it manually from the Actions tab also works.
