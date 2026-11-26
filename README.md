@@ -11,13 +11,34 @@ OpenWrt LuCI management package for `sdr-server`.
 - Configuration fields for RTL-SDR, Airspy and HackRF
 - Renderer writes `/etc/sdr-server/config.conf`
 
-## Build in the existing OpenWrt SDK
+## Repository layout
 
-Copy this directory to `~/op/sdk/package/new/luci-app-sdr-server`, then run:
+| Directory | Package | Notes |
+|---|---|---|
+| `luci-app-sdr-server/` | `luci-app-sdr-server` | LuCI UI |
+| `sdr-server/` | `sdr-server` | TCP server (sources included) |
+| `fftw3f/` | `libfftw3f` | FFTW 3.3.10 single precision, downloaded from fftw.org |
+| `libairspy/` | `libairspy` | airspyone_host v1.0.10, fetched from GitHub |
+| `libhackrf/` | `libhackrf` | hackrf v2026.01.3 (libhackrf only), fetched from GitHub |
+
+All dependency sources are downloaded by the OpenWrt build system, no local source directory is needed.
+
+## Build in an OpenWrt SDK
+
+Use the repository as a feed:
 
 ```sh
-cd ~/op/sdk
-make package/new/luci-app-sdr-server/compile V=s
+cd ~/op/25.12.6/sdk
+echo "src-git sdrserver https://github.com/blueveryday/luci-app-sdr-server.git" >> feeds.conf.default
+./scripts/feeds update -a
+./scripts/feeds install -a -p sdrserver
+make defconfig
+make package/luci-app-sdr-server/compile V=s
 ```
 
-Install the resulting `luci-app-sdr-server-*.apk` together with the existing `sdr-server` package.
+Or copy all five directories into `package/new/` and run the same `make` command.
+
+## GitHub Actions
+
+`.github/workflows/build.yml` builds x86_64 packages with the latest OpenWrt 25.12.x SDK (`.apk`) and 24.10.x SDK (`.ipk`).
+Pushing a tag `v*` publishes them to a GitHub Release; it can also be started manually from the Actions tab.

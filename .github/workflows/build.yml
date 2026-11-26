@@ -1,0 +1,128 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build OpenWrt ${{ matrix.release }} (${{ matrix.format }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: '25.12'   # apk
+            format: apk
+          - release: '24.10'   # ipk
+            format: ipk
+    env:
+      TARGET: x86
+      SUBTARGET: '64'
+      FEED_NAME: sdrserver
+      SDK_DIR: ${{ github.workspace }}/../openwrt-sdk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib gettext git libncurses-dev libssl-dev python3-setuptools \
+            python3-dev rsync swig unzip zlib1g-dev file wget zstd xz-utils
+
+      - name: Resolve latest SDK for ${{ matrix.release }}
+        id: sdk
+        run: |
+          BASE=https://downloads.openwrt.org/releases
+          VER=$(curl -fsSL "$BASE/" | grep -oE "${{ matrix.release }}\.[0-9]+/" | tr -d / | sort -uV | tail -n1)
+          [ -n "$VER" ] || { echo "no release found for ${{ matrix.release }}"; exit 1; }
+          URL="$BASE/$VER/targets/$TARGET/$SUBTARGET"
+          SDK=$(curl -fsSL "$URL/sha256sums" | grep -oE 'openwrt-sdk-[^ ]+\.tar\.(xz|zst)' | head -n1)
+          [ -n "$SDK" ] || { echo "no SDK in $URL"; exit 1; }
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "url=$URL/$SDK" >> "$GITHUB_OUTPUT"
+          echo "OpenWrt $VER -> $SDK"
+
+      - name: Download and extract SDK
+        run: |
+          mkdir -p "$SDK_DIR"
+          wget -q -O /tmp/sdk.tar "${{ steps.sdk.outputs.url }}"
+          tar -xf /tmp/sdk.tar -C "$SDK_DIR" --strip-components=1
+          rm -f /tmp/sdk.tar
+
+      - name: Set up feeds
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          cp feeds.conf.default feeds.conf
+          echo "src-link $FEED_NAME $GITHUB_WORKSPACE" >> feeds.conf
+          ./scripts/feeds update -a
+          # 安装本仓库全部包，并自动安装其依赖（libconfig、rtl-sdr、libpng、libusb、luci-base…）
+          ./scripts/feeds install -a -p "$FEED_NAME"
+
+      - name: Configure
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          make defconfig
+          for p in libfftw3f libairspy libhackrf sdr-server luci-app-sdr-server; do
+            echo "CONFIG_PACKAGE_$p=m" >> .config
+          done
+          make defconfig
+
+      - name: Build packages
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          make package/luci-app-sdr-server/compile -j"$(nproc)" || \
+            make package/luci-app-sdr-server/compile -j1 V=s
+
+      - name: Collect packages
+        run: |
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT"
+          find "$SDK_DIR/bin/packages" -path "*/$FEED_NAME/*" \
+            \( -name '*.apk' -o -name '*.ipk' \) -exec cp -v {} "$OUT/" \;
+          ls -l "$OUT"
+          [ -n "$(ls -A "$OUT")" ] || { echo "no packages built"; exit 1; }
+          cd "$OUT"
+          tar -czf "../sdr-server-openwrt-${{ steps.sdk.outputs.version }}-x86_64-${{ matrix.format }}.tar.gz" *
+          mv "../sdr-server-openwrt-${{ steps.sdk.outputs.version }}-x86_64-${{ matrix.format }}.tar.gz" .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.release }}-${{ matrix.format }}
+          path: out/*
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: luci-app-sdr-server ${{ github.ref_name }}
+          files: dist/*
+          body: |
+            OpenWrt x86_64 packages for sdr-server + luci-app-sdr-server.
+
+            - `*.apk`: OpenWrt 25.12.x — install with `apk add --allow-untrusted ./xxx.apk`
+            - `*.ipk`: OpenWrt 24.10.x — install with `opkg install ./xxx.ipk`
+
+            Install order: `libfftw3f` `libairspy` `libhackrf` → `sdr-server` → `luci-app-sdr-server`.
+            Other dependencies (libconfig, librtlsdr, libpng, libusb-1.0, zlib) come from the official feeds.
